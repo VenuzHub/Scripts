@@ -5566,7 +5566,7 @@ FarmSection:Slider({
 -- วัดสด: บาง executor เก็บ queue ได้อันเดียว อันหลังทับ (DexBridge queue ตัวเองตอน OnTeleport = ของเราหาย)
 -- -> queue ซ้ำตอนเริ่มวาร์ปด้วย (หน่วง 0.3 วิ ให้เป็นอันหลังสุด) / เก็บได้หลายอัน = Hops.Wrap ให้รันแค่อันล่าสุดของเรา
 do
-local LoaderUrl = "https://www.valkyriehub.net/api/raw/loading"
+local LoaderUrl = "https://raw.githubusercontent.com/VenuzHub/Scripts/main/KingLegacy.lua"
 local LoaderQueuedAt = nil
 local LoaderWrapped = nil
 
@@ -5762,8 +5762,11 @@ function ReloadHub()
     return true
 end
 
+-- player hunts (V3 fruit users / Auto Bounty) mark Boss.ForceQueueAt: they hop server after server, so the loader
+-- is queued for those hops even with Auto Executor off (user 2026-12-07)
+function Boss.ForceQueue() return os.clock() - (Boss.ForceQueueAt or -1e9) < 120 end
 function QueueLoader()
-    do return end -- GitHub test build: Auto Executor off
+    if not Boss.ForceQueue() then return end -- GitHub test build: Auto Executor off except player hunts
     local Queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
     if type(Queue) ~= "function" then return end
     local Code = (SeaHopQueue and os.clock() - SeaHopQueue.At < 60 + (tonumber(Config().HopDelay) or 0)) and SeaHopQueue.Code or LoaderSource()
@@ -7479,6 +7482,7 @@ function Items.V3Defeat(Item, Chain, Step)
     local Log = Items.DefeatLog()
     Log[Key] = type(Log[Key]) == "table" and Log[Key] or { }
     local Done = Log[Key]
+    Boss.ForceQueueAt = os.clock()
     Items.Need(Item, Fruit .. " users", #Done, Need)
     local Head = ("Step %d: %s users %d/%d"):format(Item.Index, Fruit, #Done, Need)
     if #Done >= Need then
@@ -12135,6 +12139,7 @@ function Pvp.Step()
         return nil
     end
     local _, Root = Game.Character()
+    Boss.ForceQueueAt = os.clock()
     if not Root then return { } end
     Pvp.EnsureOn()
     if Game.Stat("PVP") ~= true then
@@ -15713,7 +15718,7 @@ if getgenv().ValkyrieDev then
         Server = Server, Esp = Esp, Pvp = Pvp, Items = Items, Boss = Boss, Farm = Farm, Game = Game, Sea = Sea, Library = Library,
         Fish = Fish, Shop = Shop, Upgrade = Upgrade, Extra = Extra, Daily = Daily, Config = Config, Pity = Pity, Aura = Aura, MaterialFarm = MaterialFarm, Fruit = Fruit,
             ServerAge = ServerAge, Webhook = Webhook, Systems = Systems, Godly = Godly, RaceRoll = RaceRoll,
-            PassiveRoll = PassiveRoll, Dodge = Dodge, Skill = Skill, Dungeon = Dungeon }
+            PassiveRoll = PassiveRoll, Dodge = Dodge, Skill = Skill, Dungeon = Dungeon, QueueLoader = QueueLoader }
 end
 
 ---- ============ Quests / Fruits / Webhook Tabs ============ ----
