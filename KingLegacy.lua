@@ -109,9 +109,6 @@ local DefaultConfiguration = {
     ["DungeonSafeMode"] = true,
     ["DungeonSea"] = "Second Sea",
     ["DungeonDifficulty"] = "Easy",
-    ["DungeonLowHp"] = 65,
-    ["DungeonResumeOn"] = true,
-    ["DungeonResume"] = 90,
     ["DungeonRaceV3"] = true,
     ["DungeonAccessory"] = "Auto (Most Defense)",
     ["DungeonStopOnDeath"] = true,
@@ -1469,13 +1466,7 @@ Library:AddLanguage("th", {
     ["Cinema Mode"] = "โหมดภาพยนตร์",
     ["Inside the dungeon: black bars and a camera that glides after you and slowly circles, so the teleporting is easy to watch"] = "ในดัน: แถบดำบนล่าง + กล้องเลื่อนตามนุ่ม ๆ และหมุนรอบช้า ๆ ดูไม่ลายตาตอนวาร์ปไปมา",
     ["Dungeon Health"] = "เลือดในดันเจี้ยน",
-    ["Below Low Health: awaken Race V3 if ready, otherwise retreat until Resume Health (off = never retreat, fight on)"] = "ต่ำกว่าเลือดต่ำ: ใช้เผ่า V3 ถ้าพร้อม ไม่งั้นถอยจนถึงเลือดกลับไปสู้ (ปิด = ไม่ถอย สู้ต่อ)",
-    ["Low Health"] = "เลือดต่ำในดัน",
-    ["Health % that triggers Race V3 or the retreat"] = "เลือด % ที่ใช้เผ่า V3 หรือถอย",
-    ["Use Resume Health"] = "ใช้ เลือดกลับไปสู้",
-    ["Off = go back to fighting as soon as health is 5% above Low Health"] = "ปิด = กลับไปสู้ทันทีที่เลือดเกินเลือดต่ำ 5%",
-    ["Resume Health"] = "เลือดกลับไปสู้",
-    ["After retreating, go back to fighting at this health %"] = "หลังถอย กลับไปสู้เมื่อเลือดถึง % นี้",
+    ["Low health is set automatically from the biggest hit you took and the time left: awaken Race V3 if ready, otherwise dodge briefly and go back in (off = never retreat, fight on)"] = "เลือดต่ำตั้งอัตโนมัติจากดาเมจครั้งใหญ่สุดที่โดนและเวลาที่เหลือ: ใช้เผ่า V3 ถ้าพร้อม ไม่งั้นหลบสั้นๆ แล้วกลับไปสู้ (ปิด = ไม่ถอย สู้ต่อ)",
     ["Race V3 At Low Health"] = "ใช้เผ่า V3 ตอนเลือดต่ำ",
     ["Awaken Race V3 (60s cooldown) at Low Health instead of retreating, if your race has V3"] = "ปลุกเผ่า V3 (คูลดาวน์ 60 วิ) ตอนเลือดต่ำแทนการถอย ถ้าเผ่ามี V3",
     ["Inside the dungeon"] = "อยู่ในดัน",
@@ -8388,7 +8379,7 @@ end
 -- จำนวนเคลียร์ต่อทะเล = MainGui ProfilePage 1stDungeon/2ndDungeon/3rdDungeon.DataText (ข้อมูลเกม)
 -- Race V3 = SkillAction:InvokeServer("RC") (MobileMove.LocalScript ActivateRaceV3, คูลดาวน์ 60 วิ, มีเมื่อ _G.IsRaceV3Client)
 local Dungeon = {
-    Clears = 0, Runs = 0, Deaths = 0, Retreats = 0, RestHp = 0.9, RestMax = 150, RestMinLeft = 300, SafeMax = 180,
+    Clears = 0, Runs = 0, Deaths = 0, Retreats = 0, RestMax = 40, HitWindow = 45, LowMin = 0.15, LowMax = 0.45, HurryPerFloor = 150, RestMinLeft = 300, SafeMax = 180,
     Names = { "Forgotten Prison", "Lavahold Prison", "The Warden's Domain" },
     Difficulties = { "Easy", "Normal", "Hard" },
     Rooms = { Easy = "The Warden's Domain", Normal = "Thunder Ruins", Hard = "Crustacean Cataclysm" },
@@ -8397,13 +8388,30 @@ local Dungeon = {
     DodgeFor = 3, DodgeQuiet = 1.5, FightMin = 3, CriticalHp = 0.2, CriticalResume = 0.35,
 }
 
+-- user 2026-12-07: no Safe Mode sliders, thresholds are automatic. Measured with the old fixed 65% / 90%: 43 retreats
+-- and up to 150 s rests per run, floor 4 alone took 394 s, the 15 min timer ran out on floor 5.
+-- Low = twice the biggest single hit of the last 45 s (one more such hit must not kill us), 15-45%; the time left
+-- per remaining floor under HurryPerFloor = fight harder (only one big hit of margin).
+function Dungeon.BiggestHit()
+    local Best, Now = 0, os.clock()
+    for _, Hit in ipairs(Dungeon.HitLog or { }) do
+        if Now - Hit[1] <= Dungeon.HitWindow then Best = math.max(Best, Hit[2]) end
+    end
+    return Best
+end
+function Dungeon.Hurry()
+    local Left = Dungeon.TimeLeft()
+    local Floor = math.clamp(tonumber(ReplicatedStorage:GetAttribute("DungeonFloor")) or 1, 1, 5)
+    return Left ~= nil and Left / (6 - Floor) < Dungeon.HurryPerFloor
+end
 function Dungeon.LowHp()
-    return math.clamp(tonumber(Config().DungeonLowHp) or 65, 5, 95) / 100
+    local Hit = Dungeon.BiggestHit()
+    if Hit <= 0 then return Dungeon.LowMin end
+    if Dungeon.Hurry() then return math.clamp(Hit * 1.2, 0.08, Dungeon.LowMax) end
+    return math.clamp(Hit * 2 + 0.05, Dungeon.LowMin, Dungeon.LowMax)
 end
 function Dungeon.ResumeHp()
-    local Low = Dungeon.LowHp()
-    if Config().DungeonResumeOn == false then return math.min(Low + 0.05, 1) end
-    return math.max(math.clamp(tonumber(Config().DungeonResume) or 90, 10, 100) / 100, Low + 0.01)
+    return math.min(Dungeon.LowHp() + 0.3, 0.75)
 end
 
 -- จำนวนเคลียร์ของบัญชีต่อทะเล (หน้าโปรไฟล์ของเกม)
@@ -8499,8 +8507,8 @@ function Dungeon.TimeLeft()
 end
 
 function Dungeon.Ready(Character, Humanoid)
-    if Humanoid.Health / math.max(Humanoid.MaxHealth, 1) < Dungeon.RestHp then return false end
-    return true
+    if Dungeon.Hurry() then return true end
+    return Humanoid.Health / math.max(Humanoid.MaxHealth, 1) >= Dungeon.ResumeHp()
 end
 
 -- Plan.Find ของ Farm (ทุก 0.2 วิ): nil = ค้างตำแหน่ง (พัก / ห้องว่าง)
@@ -8654,6 +8662,9 @@ function Dungeon.WatchHits(Humanoid)
             Dungeon.HitAt = os.clock()
             -- chip hits that reach the heal ring anyway (Gravity / Magma Warden 0.6-1%) must not keep us healing forever
             if Last - Value >= Humanoid.MaxHealth * Dungeon.BigHit then Dungeon.BigHitAt = Dungeon.HitAt end
+            Dungeon.HitLog = Dungeon.HitLog or { }
+            table.insert(Dungeon.HitLog, { Dungeon.HitAt, (Last - Value) / math.max(Humanoid.MaxHealth, 1) })
+            if #Dungeon.HitLog > 40 then table.remove(Dungeon.HitLog, 1) end
             Dungeon.HitTimes = Dungeon.HitTimes or { }
             table.insert(Dungeon.HitTimes, Dungeon.HitAt)
             if #Dungeon.HitTimes > 20 then table.remove(Dungeon.HitTimes, 1) end
@@ -8666,7 +8677,9 @@ end
 function Dungeon.WatchClear()
     if Dungeon.ClearConnection then return end
     Dungeon.ClearConnection = TrackConnection(LocalPlayer.PlayerGui.ChildAdded:Connect(function(Gui)
-        if Gui.Name ~= "DungeonClearUI" or not Config().AutoDungeon then return end
+        if Gui.Name ~= "DungeonClearUI" then return end
+        Dungeon.WonAt = os.clock()
+        if not Config().AutoDungeon then return end
         task.wait(1)
         local Time = Gui:FindFirstChild("TimeLabel", true)
         Dungeon.Clears = Dungeon.Clears + 1
@@ -8817,8 +8830,22 @@ function Dungeon.Step(Force)
     if Inside and not Dungeon.WasInside then
         Dungeon.Runs = Dungeon.Runs + 1
         Dungeon.RunStart = os.clock()
+        Dungeon.ResetPending = false
+    end
+    -- user 2026-12-07: won run (DungeonClearUI, then sent back beside the pad) = reset the character for full health
+    -- right away instead of starting the next run hurt / waiting on regen. A lost run already respawns full.
+    if Dungeon.WasInside and not Inside and os.clock() - (Dungeon.WonAt or -1e9) < 120 then
+        Dungeon.ResetPending = true
     end
     Dungeon.WasInside = Inside
+    if Dungeon.ResetPending and not Inside then
+        Dungeon.ResetPending = false
+        if Humanoid.Health < Humanoid.MaxHealth * 0.99 then
+            Sea.Say("Auto Dungeon: run won - resetting character for full health")
+            Humanoid.Health = 0
+            return { }
+        end
+    end
     if Inside then
         Dungeon.InsideAt = os.clock()
         pcall(Dungeon.GearStep)
@@ -9301,7 +9328,7 @@ DungeonHealthSection:Dropdown({
 
 DungeonHealthSection:Toggle({
     Name = "Dungeon Safe Mode",
-    Description = "Below Low Health: awaken Race V3 if ready, otherwise retreat until Resume Health (off = never retreat, fight on)",
+    Description = "Low health is set automatically from the biggest hit you took and the time left: awaken Race V3 if ready, otherwise dodge briefly and go back in (off = never retreat, fight on)",
     Flag = "KLDungeonSafeMode",
     Default = Config().DungeonSafeMode,
     Seperator = true,
@@ -9312,46 +9339,6 @@ DungeonHealthSection:Toggle({
             if Farm.Plan then Farm.Plan.SafePosition = nil end
             Farm.HoldAt = nil
         end
-        SaveConfiguration()
-    end
-})
-
-DungeonHealthSection:Slider({
-    Name = "Low Health",
-    Description = "Health % that triggers Race V3 or the retreat",
-    Flag = "KLDungeonLowHp",
-    Min = 5,
-    Max = 95,
-    Default = Config().DungeonLowHp,
-    Suffix = "%",
-    Callback = function(Value)
-        Config().DungeonLowHp = Value
-        SaveConfiguration()
-    end
-})
-
-DungeonHealthSection:Toggle({
-    Name = "Use Resume Health",
-    Description = "Off = go back to fighting as soon as health is 5% above Low Health",
-    Flag = "KLDungeonResumeOn",
-    Default = Config().DungeonResumeOn,
-    Seperator = false,
-    Callback = function(Value)
-        Config().DungeonResumeOn = Value
-        SaveConfiguration()
-    end
-})
-
-DungeonHealthSection:Slider({
-    Name = "Resume Health",
-    Description = "After retreating, go back to fighting at this health %",
-    Flag = "KLDungeonResume",
-    Min = 10,
-    Max = 100,
-    Default = Config().DungeonResume,
-    Suffix = "%",
-    Callback = function(Value)
-        Config().DungeonResume = Value
         SaveConfiguration()
     end
 })
