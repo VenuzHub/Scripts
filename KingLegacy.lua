@@ -7454,6 +7454,22 @@ function Items.DefeatSave()
     pcall(function() writefile(Items.DefeatFile, HttpService:JSONEncode(Items.DefeatLog())) end)
 end
 
+-- a fresh server = player data still streaming in (user 2026-12-07: hopped every ~11s before anything loaded):
+-- no hop verdict before 15s in the server and every player's PlayerStats.DFName / PVP there (gives up waiting at 40s)
+Items.LoadedAt = os.clock()
+function Items.PlayersPending()
+    local Age = os.clock() - Items.LoadedAt
+    if Age < 15 then return ("loading players %ds"):format(math.ceil(15 - Age)) end
+    if Age > 40 then return nil end
+    for _, Player in ipairs(Players:GetPlayers()) do
+        local Stats = Player ~= LocalPlayer and Player:FindFirstChild("PlayerStats")
+        if Player ~= LocalPlayer and not (Stats and Stats:FindFirstChild("DFName") and Stats:FindFirstChild("PVP")) then
+            return "waiting for " .. Player.Name .. "'s data"
+        end
+    end
+    return nil
+end
+
 -- First Sea, PvP on, hit players whose PlayerStats.DFName is the fruit (Rumble = "RumbleRumble"), never the same one twice;
 -- nobody left = hop (after combat ends). false = not a fruit-user step
 function Items.V3Defeat(Item, Chain, Step)
@@ -7515,6 +7531,11 @@ function Items.V3Defeat(Item, Chain, Step)
         if Pick then Item.Chase = { Player = Pick.Player, Since = os.clock() } end
     end
     if not Item.Chase then
+        local Pending = Items.PlayersPending()
+        if Pending then
+            Items.Say(Item, ("%s - %s"):format(Head, Pending))
+            return { }
+        end
         local Combat = Pvp.CombatLeft()
         if Combat > 0 then
             Items.Say(Item, ("%s - no %s user here, hop after combat (%ds)"):format(Head, Fruit, math.ceil(Combat)))
@@ -12035,7 +12056,9 @@ function Pvp.Info(Player, From)
         Level = tonumber(Stat("lvl")) or 0, Bounty = tonumber(Bounty and Bounty.Value) or 0,
         Pvp = Stat("PVP") == true, Crew = tostring(Stat("Crew") or ""), Friend = Friend,
         Alive = Root ~= nil, InDungeon = Character and Character:GetAttribute("InDungeon") == true or false,
-        Health = Humanoid and Humanoid.Health / math.max(Humanoid.MaxHealth, 1) or 0,
+        -- other players' characters can come with no Humanoid on our client (Rumble hunt 2026-12-07 read every target
+        -- as 0%): no Humanoid = health unknown, count it as full while the character is there
+        Health = Humanoid and Humanoid.Health / math.max(Humanoid.MaxHealth, 1) or (Root and 1 or 0),
         Distance = (Root and From) and (Root.Position - From).Magnitude or math.huge,
     }
 end
