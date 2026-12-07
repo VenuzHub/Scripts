@@ -4243,7 +4243,7 @@ function Farm.Step()
 
     -- Auto Boss: บอสที่เลือกเกิด = ตีก่อน (Stop Farm For Boss ปิด = รอจนไม่มีฟาร์มอื่นเปิดอยู่)
     -- บอสทะเล (Sea Event / Sea Boss / Galleon) ยืนบนตัวบอสเอง (Farm.SeaStand) + ระยะตีไกลขึ้น
-    Farm.HeightOverride, Farm.Reach, Farm.Above, Farm.Anchor = nil, 40, nil, nil
+    Farm.HeightOverride, Farm.Reach, Farm.Above, Farm.Anchor, Farm.AboveOrbit = nil, 40, nil, nil, nil
     if Boss.Summoning then
         Farm.Target, Farm.Hover = nil, nil
         return
@@ -4294,7 +4294,7 @@ function Farm.Step()
     if Plan then
         Farm.Target, Farm.Hover = nil, nil
         if Plan.Weapon then Game.WeaponKind, Game.WeaponKindUntil = Plan.Weapon, os.clock() + 1 end
-        Farm.Above = Plan.Above
+        Farm.Above, Farm.AboveOrbit = Plan.Above, Plan.AboveOrbit
         if Plan.Find then
             -- หาเป้าเองทุกรอบ Farm.Step (0.2 วิ) / ไม่มีเป้า + Hold = ค้างตำแหน่งเดิม (ไม่ปล่อยตัวที่ทะลุพื้นร่วง)
             Farm.Target = Plan.Find(Root.Position)
@@ -4573,7 +4573,15 @@ Farm.Angle = 0
 Farm.StandNudge = Vector3.new(0.75, 0, 0)
 function Farm.StandPoint(Position, Dt, Look)
     local C = Config()
-    if Farm.Above then return Position + Farm.StandNudge + Vector3.new(0, Farm.Above, 0) end
+    if Farm.Above then
+        -- user 2026-12-07: dungeon fights keep circling above the target instead of standing still to be hit
+        local Orbit, Side = Farm.AboveOrbit, Farm.StandNudge
+        if Orbit then
+            Farm.Angle = (Farm.Angle + (Dt or 0) * Orbit.Speed) % (math.pi * 2)
+            Side = Vector3.new(math.cos(Farm.Angle) * Orbit.Radius, 0, math.sin(Farm.Angle) * Orbit.Radius)
+        end
+        return Position + Side + Vector3.new(0, Farm.Above, 0)
+    end
     local Height = Farm.HeightOverride or tonumber(C.PositionHeight) or 8
     if C.AttackPosition == "Below" and not Farm.HeightOverride then
         return Position + Farm.StandNudge - Vector3.new(0, Height, 0)
@@ -8384,7 +8392,7 @@ local Dungeon = {
     Difficulties = { "Easy", "Normal", "Hard" },
     Rooms = { Easy = "The Warden's Domain", Normal = "Thunder Ruins", Hard = "Crustacean Cataclysm" },
     ProfileRows = { "1stDungeon", "2ndDungeon", "3rdDungeon" },
-    BusyHopLeft = 120, RaceCooldown = 60, KiteRadius = 300, KiteHeight = 0, AboveMob = 20, AboveBoss = 35, SideDistance = 30, KenEngage = 3, BigHit = 0.04, TradeMinDealt = 0.05, FinishMargin = 0.05,
+    BusyHopLeft = 120, RaceCooldown = 60, KiteRadius = 300, KiteHeight = 0, AboveMob = 20, AboveBoss = 35, Orbit = { Radius = 12, Speed = 3 }, SideDistance = 30, KenEngage = 3, BigHit = 0.04, TradeMinDealt = 0.05, FinishMargin = 0.05,
     DodgeFor = 3, DodgeQuiet = 1.5, FightMin = 3, CriticalHp = 0.2, CriticalResume = 0.35,
 }
 
@@ -8632,7 +8640,8 @@ function Dungeon.Find(From)
     -- 42+ = 0) and Skill.InReach stops at 60 -> bosses at 35, not Spectrum's 60 (there the hub dealt ~nothing)
     if Target then
         Farm.Above = Target:GetAttribute("Boss") ~= nil and Dungeon.AboveBoss or Dungeon.AboveMob
-        if Farm.Plan then Farm.Plan.Above = Farm.Above end
+        Farm.AboveOrbit = Dungeon.Orbit
+        if Farm.Plan then Farm.Plan.Above, Farm.Plan.AboveOrbit = Farm.Above, Farm.AboveOrbit end
     end
     return Target
 end
