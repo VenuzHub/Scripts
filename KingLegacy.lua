@@ -6267,6 +6267,16 @@ function Items.Say(Item, Text)
     Items.Said[Item.Key] = Text
 end
 
+-- web status (user 2026-12-07): what the item still lacks, rebuilt on every Item.Step -> Site.ItemNow
+-- Row = { name, have, need } / Item.StepText = quest step "3/8" for quest chains
+function Items.Need(Item, Name, Have, Need)
+    if not (Item and Item.Rows) then return end
+    for _, Row in ipairs(Item.Rows) do
+        if Row.name == Name then Row.have, Row.need = Have, Need return end
+    end
+    table.insert(Item.Rows, { name = tostring(Name), have = math.floor(tonumber(Have) or 0), need = math.floor(tonumber(Need) or 0) })
+end
+
 function Items.Announce(Item)
     local Text = Item and Items.Said[Item.Key]
     if not Text then return end
@@ -6414,6 +6424,7 @@ end
 -- ฟาร์มของจนครบ Need ชิ้น (Log = ตัดต้นไม้) / ทะเลนี้ไม่มีแหล่ง = nil
 function Items.Gather(Item, Material, Need)
     local Have = Boss.MaterialCount(Material)
+    Items.Need(Item, Material, Have, Need)
     if Have >= Need then return nil end
     if Material == "Log" then
         Items.Say(Item, ("Chopping trees: Log %d/%d"):format(Have, Need))
@@ -6513,11 +6524,13 @@ function Items.Kill(Item, Name, Label)
 end
 
 function Items.NeedBeli(Item, Amount)
+    Items.Need(Item, "Beli", Items.Stat("beli"), Amount)
     if Items.Stat("beli") >= Amount then return true end
     Items.Say(Item, ("Need $%s (have $%s)"):format(Game.Format(Amount), Game.Format(Items.Stat("beli"))))
     return false
 end
 function Items.NeedGem(Item, Amount)
+    Items.Need(Item, "Gems", Items.Stat("Gem"), Amount)
     if Items.Stat("Gem") >= Amount then return true end
     Items.Say(Item, ("Need %d Gems (have %d)"):format(Amount, Items.Stat("Gem")))
     return false
@@ -6572,11 +6585,13 @@ function Items.Step()
                         return nil
                     end
                 elseif Pass == 1 or Item.Finder then
+                    Item.Rows = { }
                     local Plan = Item.Step(Item, Pass == 2)
                     -- swap style only when this item acts now (a waiting item must not flip styles with the next pick)
                     if Plan and not Plan.Wait and Item.Style then Plan = Items.EquipStyle(Item, Item.Style) or Plan end
                     if Plan and not Plan.Wait then
                         Items.Announce(Item)
+                        Items.Current = Item
                         Items.WaitSince = nil
                         return Plan
                     end
@@ -6586,11 +6601,13 @@ function Items.Step()
         end
         if Waiting then
             Items.Announce(WaitItem)
+            Items.Current = WaitItem
             Items.WaitSince = Items.WaitSince or os.clock()
             return Waiting
         end
     end
     Items.Announce(First)
+    Items.Current = First
     -- ไม่มีแผนเลยแต่มีแหล่งในทะเลนี้ที่ยังไม่เกิด (Hydra / Sea King ยังไม่โผล่) = นับว่ารอ
     if Items.WaitAt and os.clock() - Items.WaitAt < 2 then
         Items.WaitSince = Items.WaitSince or os.clock()
@@ -6833,6 +6850,8 @@ Items.Add({
 
 -- คุยจนกว่าสถานะจะเปลี่ยน (ใช้ซ้ำทุกสาย): ต้องมีของครบก่อนค่อยคุย
 function Items.Deliver(Item, Npc, Needs, Beli, Label)
+    for _, Need in ipairs(Needs or { }) do Items.Need(Item, Need[1], Boss.MaterialCount(Need[1]), Need[2]) end
+    if Beli then Items.Need(Item, "Beli", Items.Stat("beli"), Beli) end
     for _, Need in ipairs(Needs or { }) do
         local Plan = Items.Gather(Item, Need[1], Need[2])
         if Plan then return Plan end
@@ -7331,6 +7350,10 @@ function Items.V3Step(Item, Chain, Style)
     if not Step then
         Items.Say(Item, "Talk to the " .. Style .. " V3 master once first")
         return nil
+    end
+    Item.StepText = ("%d/%d"):format(Item.Index, #Chains[Chain])
+    if Step.Unlock and Item.Phase == "Request" then
+        for _, Cost in ipairs(Items.V3Cost(Step)) do Items.Need(Item, Cost[1], Items.Count(Cost[1]), Cost[2]) end
     end
     -- "Request" = step offered but not accepted: hits / kills don't count until its Accept (NextQuest, works from
     -- anywhere). Measured 2026-12-06: Electro V3 step 2 farmed 1000 M1 in "Request" for nothing
@@ -7957,7 +7980,7 @@ function Items.MobGroup(Sources)
 end
 
 function Items.Obtain(Item, Name, Label, Travel)
-    local Here, Far, Waiting, Local, Ahead = Sea.Current(), nil, nil, nil, nil
+    local Here, Far, Waiting, Local, Ahead, Roam = Sea.Current(), nil, nil, nil, nil, nil
     local Sources = Items.AllSources(Name)
     local Group = Items.MobGroup(Sources)
     for _, Source in ipairs(Sources) do
@@ -7975,6 +7998,10 @@ function Items.Obtain(Item, Name, Label, Travel)
             if Plan then
                 Ahead = Ahead or { }
                 table.insert(Ahead, ("%s %s%%"):format(Items.SourceLabel(Source.Mob), tostring(Source.Chance)))
+                if Plan.Mobs and not (Plan.Stand or Plan.Target or Plan.Find) then
+                    Roam = Roam or { }
+                    for Mob in pairs(Plan.Mobs) do Roam[Mob] = true end
+                end
             end
         elseif Source.Sea and not Far then
             Far = Source.Sea
@@ -7993,6 +8020,15 @@ function Items.Obtain(Item, Name, Label, Travel)
     if Waiting then
         -- every source we wait on here, not only the first (whichever spawns first gets fought)
         if Ahead and #Ahead > 1 then Items.Say(Item, ("%s: waiting for %s"):format(Label, table.concat(Ahead, ", "))) end
+        -- user 2026-12-07: several bosses drop it = after a kill, warp round all their spawns (Game.Spawns, the same
+        -- points Auto Farm uses) instead of parking at the first one; bosses only spawn near a player, and
+        -- Farm.Chase -> Farm.RotateSpot visits each spawn for Farm.SpotWait seconds, longest-unseen first
+        if Roam and next(Roam, next(Roam)) and Waiting.Mobs and not (Waiting.Stand or Waiting.Target or Waiting.Find) then
+            local Merged = { }
+            for Key, Value in pairs(Waiting) do Merged[Key] = Value end
+            Merged.Mobs = Roam
+            return Merged
+        end
         return Waiting
     end
     -- dungeon-only materials (Fragment / Obsidian / Void Core) = run that sea's dungeon (user 2026-12-06)
@@ -8037,6 +8073,7 @@ function Items.Craft(Item, Name, Recipe, Kind, Travel)
     local Materials = { }
     for Material in pairs(Recipe.MaterialNeed or { }) do table.insert(Materials, Material) end
     table.sort(Materials)
+    for _, Material in ipairs(Materials) do Items.Need(Item, Material, Items.Count(Material), Recipe.MaterialNeed[Material]) end
     local Missing = false
     for _, Material in ipairs(Materials) do
         local Need = Recipe.MaterialNeed[Material]
@@ -16230,6 +16267,43 @@ do
 end
 
 ---- what the hub does right now ----
+-- Auto Get Items on the web (user 2026-12-07): the item itself (not "Auto Get Items"), its line, what it still lacks
+-- (parts have/need from Items.Need, quest step x/y, items it needs first) and the other picks waiting behind it
+function Site.ItemNow()
+    local Item = Items.Current
+    if not (Item and Config().ItemAuto and Items.On(Item)) then return nil end
+    local Rows = { }
+    for Index, Row in ipairs(Item.Rows or { }) do
+        if Index > 12 then break end
+        table.insert(Rows, { name = Row.name, have = Row.have, need = Row.need })
+    end
+    local Status = Items.Said[Item.Key]
+    -- steps that only say "Name 3/10" in their text (no Items.Need call) still get a row
+    if #Rows == 0 and type(Status) == "string" then
+        for Name, Have, Need in Status:gmatch("([%a][%w%s'%.%-]-)%s+(%d+)/(%d+)") do
+            if #Rows < 12 then table.insert(Rows, { name = (Name:gsub("^.*: ", "")), have = tonumber(Have), need = tonumber(Need) }) end
+        end
+    end
+    local Missing = { }
+    local Ok, List = pcall(Items.Missing, Item)
+    for _, Each in ipairs(Ok and List or { }) do
+        if #Missing < 8 then table.insert(Missing, { name = tostring(Each.Name), auto = Each.Item ~= nil }) end
+    end
+    local Next = { }
+    for _, Key in ipairs(Items.Picks()) do
+        local Other = Items.ByKey[Key]
+        if Other and Other ~= Item and #Next < 8 then table.insert(Next, Other.Name) end
+    end
+    local Out = {
+        name = Item.Name, group = Item.Group, status = Status, step = Item.StepText,
+        needs = Rows, missing = Missing, next = Next,
+    }
+    if Item.Finder and (Item.Kind == "Sword" or Item.Kind == "Accessory") then
+        Out.art = { cat = Item.Kind, id = Item.Key:match("^%a+:(.+)$") }
+    end
+    return Out
+end
+
 function Site.Now()
     local P = Systems.Priority
     local Key = P and P.NowKey and P.NowKey()
@@ -16239,6 +16313,14 @@ function Site.Now()
         name = Key == "Chest" and "Opening chest" or (Unit and Unit.Name) or (Farm.Running and "Waiting" or "Nothing on"),
         info = Unit and Unit.Info or nil, page = Unit and Unit.Page or nil,
     }
+    if Key == "Items" then
+        local Ok, Item = pcall(Site.ItemNow)
+        if Ok and Item then
+            Out.item, Out.name, Out.info = Item, Item.name, nil
+        elseif not Ok then
+            warn("[ValkyrieHub] Site item: " .. tostring(Item))
+        end
+    end
     local Target = Farm.Target
     if typeof(Target) == "Instance" and Target.Parent then
         Out.target = Boss.Display(Target.Name)
