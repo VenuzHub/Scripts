@@ -115,6 +115,7 @@ local DefaultConfiguration = {
     ["DungeonRaceV3"] = true,
     ["DungeonAccessory"] = "Auto (Most Defense)",
     ["DungeonStopOnDeath"] = true,
+    ["DungeonCinema"] = false,
     ["DungeonLeaveForBoss"] = false,
     ["DungeonHopBusy"] = false,
     ["StopAtLevel"] = false,
@@ -1465,6 +1466,8 @@ Library:AddLanguage("th", {
     ["Stop On Death"] = "หยุดเมื่อตาย",
     ["Turn Auto Dungeon off after dying in the dungeon (off = count the death and enter again)"] = "ปิดลงดันอัตโนมัติเมื่อตายในดัน (ปิดตัวนี้ = นับตายแล้วลงใหม่)",
     ["Travel To Door"] = "เดินทางไปประตู",
+    ["Cinema Mode"] = "โหมดภาพยนตร์",
+    ["Inside the dungeon: black bars and a camera that glides after you and slowly circles, so the teleporting is easy to watch"] = "ในดัน: แถบดำบนล่าง + กล้องเลื่อนตามนุ่ม ๆ และหมุนรอบช้า ๆ ดูไม่ลายตาตอนวาร์ปไปมา",
     ["Dungeon Health"] = "เลือดในดันเจี้ยน",
     ["Below Low Health: awaken Race V3 if ready, otherwise retreat until Resume Health (off = never retreat, fight on)"] = "ต่ำกว่าเลือดต่ำ: ใช้เผ่า V3 ถ้าพร้อม ไม่งั้นถอยจนถึงเลือดกลับไปสู้ (ปิด = ไม่ถอย สู้ต่อ)",
     ["Low Health"] = "เลือดต่ำในดัน",
@@ -9044,6 +9047,159 @@ for _, Each in ipairs({
     })
 end
 
+---- Cinema Mode (user 2026-12-07 "เหมือน red dead"): the dungeon farm teleports mob to mob and the game camera snaps
+-- with it -> letterbox bars + a Scriptable camera that springs after the character and slowly circles it.
+-- A jump over 1500 studs (new floor / respawn) = short fade to black and cut. Leaves the dungeon / off = camera back.
+Dungeon.Cinema = { Angle = 0, Bars = 0, Fade = 0 }
+function Dungeon.CinemaGui()
+    local C = Dungeon.Cinema
+    if C.Gui and C.Gui.Parent then return C.Gui end
+    local Gui = Instance.new("ScreenGui")
+    Gui.Name = "\0"
+    Gui.IgnoreGuiInset = true
+    Gui.ResetOnSpawn = false
+    Gui.DisplayOrder = -5
+    local function Box(Name, Anchor, Position)
+        local Frame = Instance.new("Frame")
+        Frame.Name = Name
+        Frame.BackgroundColor3 = Color3.new(0, 0, 0)
+        Frame.BorderSizePixel = 0
+        Frame.AnchorPoint = Anchor
+        Frame.Position = Position
+        Frame.Size = UDim2.fromScale(1, 0)
+        Frame.Parent = Gui
+        return Frame
+    end
+    C.Top = Box("Top", Vector2.new(0, 0), UDim2.fromScale(0, 0))
+    C.Bottom = Box("Bottom", Vector2.new(0, 1), UDim2.fromScale(0, 1))
+    C.Shade = Box("Shade", Vector2.new(0, 0), UDim2.fromScale(0, 0))
+    C.Shade.Size = UDim2.fromScale(1, 1)
+    C.Shade.BackgroundTransparency = 1
+    local Caption = Instance.new("TextLabel")
+    Caption.BackgroundTransparency = 1
+    Caption.AnchorPoint = Vector2.new(0.5, 0.5)
+    Caption.Position = UDim2.fromScale(0.5, 0.5)
+    Caption.Size = UDim2.fromScale(1, 0.6)
+    Caption.Font = Enum.Font.GothamMedium
+    Caption.TextScaled = true
+    Caption.TextColor3 = Color3.fromRGB(200, 200, 200)
+    Caption.Parent = C.Bottom
+    Instance.new("UITextSizeConstraint", Caption).MaxTextSize = 16
+    C.Caption = Caption
+    if not pcall(function() Gui.Parent = gethui and gethui() or game:GetService("CoreGui") end) then return nil end
+    table.insert(getgenv().ValkyrieGuis, Gui)
+    C.Gui = Gui
+    return Gui
+end
+function Dungeon.CinemaRelease()
+    local C = Dungeon.Cinema
+    if not C.Owned then return end
+    C.Owned, C.Focus, C.Eye = false, nil, nil
+    local Camera = workspace.CurrentCamera
+    -- the lens we set is not saved anywhere: back to Custom FOV (Visuals) or Roblox's 70
+    if Camera then Camera.FieldOfView = Config().CustomFov and (tonumber(Config().Fov) or 90) or 70 end
+    local Character = LocalPlayer.Character
+    local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+    if Camera then
+        Camera.CameraType = Enum.CameraType.Custom
+        if Humanoid then Camera.CameraSubject = Humanoid end
+    end
+end
+function Dungeon.CinemaStep(Delta)
+    local C = Dungeon.Cinema
+    local Camera = workspace.CurrentCamera
+    local _, Root = Game.Character()
+    local On = Config().DungeonCinema and Root and Camera and Dungeon.Inside()
+    C.Bars = C.Bars + ((On and 1 or 0) - C.Bars) * math.min(Delta * 4, 1)
+    if C.Bars > 0.01 or On then
+        if Dungeon.CinemaGui() then
+            C.Gui.Enabled = true
+            C.Top.Size = UDim2.fromScale(1, 0.11 * C.Bars)
+            C.Bottom.Size = UDim2.fromScale(1, 0.11 * C.Bars)
+            C.Shade.BackgroundTransparency = 1 - C.Fade
+            local Floor = tonumber(ReplicatedStorage:GetAttribute("DungeonFloor"))
+            local Left = On and Dungeon.TimeLeft()
+            C.Caption.Text = On and ("%s  ·  %s %s  ·  %s"):format((Sea.Current() == 3 and Dungeon.Rooms[Dungeon.RunDifficulty() or Config().DungeonDifficulty or "Easy"]) or Dungeon.Names[Sea.Current()] or "Dungeon", Library.Tr("Floor"),
+                Floor and ("%d/5"):format(math.clamp(Floor, 1, 5)) or "-", Left and ("%d:%02d"):format(Left // 60, Left % 60) or "-") or ""
+            C.Caption.TextTransparency = 1 - C.Bars
+        end
+    elseif C.Gui then
+        C.Gui.Enabled = false
+    end
+    if not On then
+        C.Fade = 0
+        Dungeon.CinemaRelease()
+        return
+    end
+    C.Owned = true
+    Camera.CameraType = Enum.CameraType.Scriptable
+    -- wider lens: the hops cover a ~600 stud room and the ceiling caps how far back the eye can go
+    Camera.FieldOfView = 85
+    -- the farm hops 300-600 studs mob to mob several times a second (measured 2026-12-07): following each hop is the
+    -- dizziness itself -> wide shot of the fight: look at the slow average spot, back off as far as the hops spread
+    local Position = Root.Position
+    if not C.Focus or (Position - C.Focus).Magnitude > 1500 then
+        if C.Focus then C.Fade = 1 end
+        C.Focus, C.Eye, C.Spread = Position, nil, 0
+    end
+    C.Focus = C.Focus:Lerp(Position, 1 - math.exp(-Delta * 0.8))
+    C.Spread = C.Spread + ((Position - C.Focus).Magnitude - C.Spread) * (1 - math.exp(-Delta * 0.5))
+    C.Angle = (C.Angle + Delta * 0.05) % (math.pi * 2)
+    local Distance = math.clamp(C.Spread * 2 + 50, 60, 500)
+    local Look = C.Focus + Vector3.new(0, 4, 0)
+    local Want = C.Focus + Vector3.new(math.cos(C.Angle) * Distance * 0.7, Distance * 0.75, math.sin(C.Angle) * Distance * 0.7)
+    -- only solid scenery counts: the dungeon is full of invisible FakeParts, our Outline model and mobs (measured)
+    local Params = RaycastParams.new()
+    Params.FilterType = Enum.RaycastFilterType.Exclude
+    local Skip = { LocalPlayer.Character }
+    local Hit
+    for _ = 1, 6 do
+        Params.FilterDescendantsInstances = Skip
+        Hit = workspace:Raycast(Look, Want - Look, Params)
+        local Part = Hit and Hit.Instance
+        local Model = Part and Part:FindFirstAncestorOfClass("Model")
+        if not Part or (Part.Transparency < 0.5 and Part.CanCollide and not (Model and Model:FindFirstChildOfClass("Humanoid"))) then break end
+        table.insert(Skip, Part)
+        Hit = nil
+    end
+    -- a wall right by the look point = see through it (pulling the eye that close swung the view 9 deg in a frame)
+    if Hit and (Hit.Position - Look).Magnitude > 15 then Want = Hit.Position + (Look - Hit.Position).Unit * 3 end
+    C.Eye = C.Eye and C.Eye:Lerp(Want, 1 - math.exp(-Delta * 2)) or Want
+    Camera.CFrame = CFrame.lookAt(C.Eye, Look)
+    C.Fade = math.max(C.Fade - Delta * 1.5, 0)
+end
+function Dungeon.CinemaStart()
+    if Dungeon.Cinema.Bound then return end
+    Dungeon.Cinema.Bound = true
+    RunService:BindToRenderStep("\0Cinema", Enum.RenderPriority.Camera.Value + 1, function(Delta)
+        if not Alive() then return end
+        local Ok, Err = pcall(Dungeon.CinemaStep, Delta)
+        if not Ok and not Dungeon.Cinema.Warned then
+            Dungeon.Cinema.Warned = true
+            warn("[ValkyrieHub] Cinema: " .. tostring(Err))
+        end
+    end)
+end
+Systems.Cinema = { Stop = function()
+    pcall(function() RunService:UnbindFromRenderStep("\0Cinema") end)
+    Dungeon.Cinema.Bound = false
+    pcall(Dungeon.CinemaRelease)
+    if Dungeon.Cinema.Gui then pcall(function() Dungeon.Cinema.Gui:Destroy() end) end
+end }
+Dungeon.CinemaStart()
+
+DungeonSection:Toggle({
+    Name = "Cinema Mode",
+    Description = "Inside the dungeon: black bars and a camera that glides after you and slowly circles, so the teleporting is easy to watch",
+    Flag = "KLDungeonCinema",
+    Default = Config().DungeonCinema,
+    Seperator = false,
+    Callback = function(Value)
+        Config().DungeonCinema = Value
+        SaveConfiguration()
+    end
+})
+
 DungeonSection:Button({
     Name = "Travel To Door",
     Callback = function()
@@ -13509,7 +13665,9 @@ function Visual.Save()
     local L = game:GetService("Lighting")
     Visual.Saved = { Brightness = L.Brightness, ClockTime = L.ClockTime, FogEnd = L.FogEnd, FogStart = L.FogStart,
         GlobalShadows = L.GlobalShadows, Ambient = L.Ambient, OutdoorAmbient = L.OutdoorAmbient,
-        Fov = workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70, Zoom = LocalPlayer.CameraMaxZoomDistance }
+        -- Cinema Mode's 85 lens is ours, not the player's: saving it kept every later camera at 85 (measured 2026-12-07)
+        Fov = (not Dungeon.Cinema.Owned and workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView) or 70,
+        Zoom = LocalPlayer.CameraMaxZoomDistance }
 end
 
 function Visual.Restore()
