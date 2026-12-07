@@ -7414,6 +7414,11 @@ function Items.V3Step(Item, Chain, Style)
         end
         return nil
     end
+    -- "Defeat 5 different Rumble users" = bounty-style hunt in the First Sea, hop until enough (user 2026-12-07)
+    if Step.Collect and Step.Collect.Defeat then
+        local Plan = Items.V3Defeat(Item, Chain, Step)
+        if Plan ~= false then return Plan end
+    end
     -- by hand (PvP, training, lava, lightning...): say what the game asks (its Progress / Request line) for the web
     Items.Say(Item, ("Step %d by hand: %s"):format(Item.Index, Items.V3Task(Step, Item.Phase) or "see the V3 master"))
     return nil
@@ -7430,6 +7435,99 @@ function Items.V3Task(Step, Phase)
     if type(Text) ~= "string" then return nil end
     Text = Text:gsub("<[^>]->", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     return Text ~= "" and Text or nil
+end
+-- players beaten for a "Defeat N different <fruit> users" step, kept across hops: Valkyrie Hub/KL_V3Defeat.json
+-- (the game sends no count to the client, so this is our own tally of kills we saw)
+Items.DefeatFile = "Valkyrie Hub/KL_V3Defeat.json"
+function Items.DefeatLog()
+    if Items.Defeats then return Items.Defeats end
+    Items.Defeats = { }
+    pcall(function()
+        if isfile and isfile(Items.DefeatFile) then
+            local Data = HttpService:JSONDecode(readfile(Items.DefeatFile))
+            if type(Data) == "table" then Items.Defeats = Data end
+        end
+    end)
+    return Items.Defeats
+end
+function Items.DefeatSave()
+    pcall(function() writefile(Items.DefeatFile, HttpService:JSONEncode(Items.DefeatLog())) end)
+end
+
+-- First Sea, PvP on, hit players whose PlayerStats.DFName is the fruit (Rumble = "RumbleRumble"), never the same one twice;
+-- nobody left = hop (after combat ends). false = not a fruit-user step
+function Items.V3Defeat(Item, Chain, Step)
+    local Fruit = tostring(Items.V3Task(Step, "Progress") or ""):match("[Dd]efeat %d+ different (%a+) users")
+    if not Fruit then return false end
+    local Key, Need = Chain .. ":" .. Item.Index, tonumber(Step.Collect.Defeat) or 5
+    local Log = Items.DefeatLog()
+    Log[Key] = type(Log[Key]) == "table" and Log[Key] or { }
+    local Done = Log[Key]
+    Items.Need(Item, Fruit .. " users", #Done, Need)
+    local Head = ("Step %d: %s users %d/%d"):format(Item.Index, Fruit, #Done, Need)
+    if #Done >= Need then
+        Items.Say(Item, Head .. " - waiting for the game to count it")
+        return nil
+    end
+    if Sea.Current() ~= 1 then
+        Item.Chase = nil
+        Items.Say(Item, Head .. " - traveling to First Sea")
+        Sea.Go(1, 60)
+        return { }
+    end
+    local _, Root = Game.Character()
+    if not Root then return { } end
+    Pvp.EnsureOn()
+    if Game.Stat("PVP") ~= true then
+        Items.Say(Item, Head .. " - turning PvP on")
+        return { }
+    end
+    local Want = Fruit .. Fruit
+    local Chase = Item.Chase
+    local Current = Chase and Chase.Player.Parent and Pvp.Info(Chase.Player, Root.Position)
+    if Chase and not Current then
+        Item.Chase = nil
+    elseif Current and not Current.Alive and Chase.Hit then
+        if not table.find(Done, Current.Name) then table.insert(Done, Current.Name) end
+        Items.DefeatSave()
+        Library:Notify("Valkyrie Hub", ("%s V3: defeated %s (%d/%d)"):format(Item.Name, Current.Name, #Done, Need), 5)
+        Item.Chase = nil
+        return { }
+    elseif Current and (not Current.Alive or not Current.Pvp or Current.InDungeon) then
+        Item.Chase = nil
+    elseif Current and os.clock() - Chase.Since > (tonumber(Config().BountyGiveUp) or 60) then
+        Pvp.Skip[Current.Name] = os.clock() + 900
+        Item.Chase = nil
+    end
+    if not Item.Chase then
+        local Me, C = Pvp.Me(), Pvp.Config()
+        C.MinLevel, C.LevelGap, C.MinBounty = 0, nil, 0
+        local List = { }
+        for _, Info in ipairs(Pvp.Others(Root.Position)) do
+            local Stats = Info.Player:FindFirstChild("PlayerStats")
+            local Df = Stats and Stats:FindFirstChild("DFName")
+            local Skipped = Pvp.Skip[Info.Name] and os.clock() < Pvp.Skip[Info.Name]
+            if Df and Df.Value == Want and not table.find(Done, Info.Name) and not Skipped and Pvp.Eligible(Info, Me, C) then
+                table.insert(List, Info)
+            end
+        end
+        local Pick = Pvp.Sort(List, "Nearest")[1]
+        if Pick then Item.Chase = { Player = Pick.Player, Since = os.clock() } end
+    end
+    if not Item.Chase then
+        local Combat = Pvp.CombatLeft()
+        if Combat > 0 then
+            Items.Say(Item, ("%s - no %s user here, hop after combat (%ds)"):format(Head, Fruit, math.ceil(Combat)))
+            return { }
+        end
+        Items.Say(Item, ("%s - no %s user with PvP here, hopping"):format(Head, Fruit))
+        if Boss.HopReady() then pcall(Boss.Hop, "No " .. Fruit .. " user here - hopping server", { Now = not Boss.AnyHopOn() }) end
+        return { }
+    end
+    local Info = Pvp.Info(Item.Chase.Player, Root.Position)
+    if Info.Distance < 60 then Item.Chase.Hit = true end
+    Items.Say(Item, ("%s - hitting %s [Lv. %d] %d%%"):format(Head, Info.Name, Info.Level, math.floor(Info.Health * 100)))
+    return { Target = Info.Character, Weapon = "Melee" }
 end
 for _, Each in ipairs({ { "DarkLeg", "Dark Leg", "DarkLeg" }, { "Electro", "Electro", "Electro" }, { "Cyborg", "Cyborg", "Cyborg" }, { "DragonClaw", "Dragon Claw", "DragonClaw" } }) do
     local Chain, Name, Style = Each[1] .. "V3", Each[2], Each[3]
