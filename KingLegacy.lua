@@ -4243,7 +4243,7 @@ function Farm.Step()
 
     -- Auto Boss: บอสที่เลือกเกิด = ตีก่อน (Stop Farm For Boss ปิด = รอจนไม่มีฟาร์มอื่นเปิดอยู่)
     -- บอสทะเล (Sea Event / Sea Boss / Galleon) ยืนบนตัวบอสเอง (Farm.SeaStand) + ระยะตีไกลขึ้น
-    Farm.HeightOverride, Farm.Reach, Farm.Above, Farm.Anchor, Farm.AboveOrbit = nil, 40, nil, nil, nil
+    Farm.HeightOverride, Farm.Reach, Farm.Above, Farm.Anchor, Farm.Spin = nil, 40, nil, nil, nil
     if Boss.Summoning then
         Farm.Target, Farm.Hover = nil, nil
         return
@@ -4294,7 +4294,7 @@ function Farm.Step()
     if Plan then
         Farm.Target, Farm.Hover = nil, nil
         if Plan.Weapon then Game.WeaponKind, Game.WeaponKindUntil = Plan.Weapon, os.clock() + 1 end
-        Farm.Above, Farm.AboveOrbit = Plan.Above, Plan.AboveOrbit
+        Farm.Above, Farm.Spin = Plan.Above, Plan.Spin
         if Plan.Find then
             -- หาเป้าเองทุกรอบ Farm.Step (0.2 วิ) / ไม่มีเป้า + Hold = ค้างตำแหน่งเดิม (ไม่ปล่อยตัวที่ทะลุพื้นร่วง)
             Farm.Target = Plan.Find(Root.Position)
@@ -4574,13 +4574,17 @@ Farm.StandNudge = Vector3.new(0.75, 0, 0)
 function Farm.StandPoint(Position, Dt, Look)
     local C = Config()
     if Farm.Above then
-        -- user 2026-12-07: dungeon fights keep circling above the target instead of standing still to be hit
-        local Orbit, Side = Farm.AboveOrbit, Farm.StandNudge
-        if Orbit then
-            Farm.Angle = (Farm.Angle + (Dt or 0) * Orbit.Speed) % (math.pi * 2)
-            Side = Vector3.new(math.cos(Farm.Angle) * Orbit.Radius, 0, math.sin(Farm.Angle) * Orbit.Radius)
+        -- user 2026-12-07: dungeon fights spin around the target in every direction (around + over + under it)
+        -- instead of standing still to be hit. Vertical swing runs at another rate than the turn so the path covers
+        -- the whole sphere; capped below straight up / down (the NaN M1 turn, Farm.StandNudge)
+        local Spin = Farm.Spin
+        if Spin then
+            Farm.Angle = (Farm.Angle + (Dt or 0) * Spin.Speed) % (math.pi * 200)
+            local Turn, Tilt = Farm.Angle, math.sin(Farm.Angle * Spin.TiltRate) * Spin.TiltMax
+            local Flat = math.cos(Tilt) * Spin.Radius
+            return Position + Vector3.new(math.cos(Turn) * Flat, math.sin(Tilt) * Spin.Radius, math.sin(Turn) * Flat)
         end
-        return Position + Side + Vector3.new(0, Farm.Above, 0)
+        return Position + Farm.StandNudge + Vector3.new(0, Farm.Above, 0)
     end
     local Height = Farm.HeightOverride or tonumber(C.PositionHeight) or 8
     if C.AttackPosition == "Below" and not Farm.HeightOverride then
@@ -4710,6 +4714,9 @@ function Farm.Pin(Dt)
         -- pack = stand over its middle (the lead is at most PackRadius away, inside M1 / skill reach)
         local Position = Farm.Anchor or TargetRoot.Position
         local Stand = Farm.StandPoint(Position, Dt, TargetRoot.CFrame.LookVector)
+        if Farm.OutOfTurn() then
+            Stand, Farm.WasOut = Farm.OutPoint(Root, TargetRoot), true
+        end
         -- combo dodge always goes up: Attack Position "Below" would go 90 under the map / sea
         if Farm.ComboLifted() then Stand = Stand + Vector3.new(0, Farm.Combo.Height, 0) end
         Goal = CFrame.new(Stand, TargetRoot.Position)
@@ -4837,14 +4844,59 @@ function Farm.AttackWait()
     return math.clamp(tonumber(Config().AttackDelay) or 0.15, 0.05, 2)
 end
 
+-- user 2026-12-07: while nothing can hit (every M1 weapon resting, no skill ready) wait outside the mob's reach,
+-- come back in only for the next swing. Dungeon fights only (Farm.Spin). Back in = pin + one frame before the M1
+-- (the swing needs our position on the server first, see the attack loop).
+Farm.Out = { Min = 0.12, Distance = 75, SkillEvery = 0.1 }
+function Farm.M1ReadyIn()
+    local Now = os.clock()
+    if Farm.ComboLifted() then return Farm.Combo.Until - Now end
+    if Farm.Fast.On then
+        local Best = math.huge
+        for _, Name in ipairs(Farm.FastWeapons()) do Best = math.min(Best, (Farm.Fast.Ready[Name] or 0) - Now) end
+        return math.max(Best, 0)
+    end
+    return math.max((Farm.NextM1 or 0) - Now, 0)
+end
+function Farm.SkillWaiting()
+    if not Config().AutoSkill then return false end
+    if Skill.Busy or Skill.Casting then return true end
+    local Out, Now = Farm.Out, os.clock()
+    if Now - (Out.SkillAt or -1e9) >= Out.SkillEvery then
+        Out.SkillAt, Out.SkillReady = Now, false
+        for _, Name in ipairs(Skill.WeaponList()) do
+            local Ok, Module, _, Keys = pcall(Skill.Ready, Name)
+            if Ok and Module and Keys and #Keys > 0 then Out.SkillReady = true break end
+        end
+    end
+    return Out.SkillReady
+end
+function Farm.OutOfTurn()
+    if not Farm.Spin then return false end
+    return Farm.M1ReadyIn() > Farm.Out.Min and not Farm.SkillWaiting()
+end
+function Farm.OutPoint(Root, TargetRoot)
+    local Away = Root.Position - TargetRoot.Position
+    Away = Vector3.new(Away.X, 0, Away.Z)
+    if Away.Magnitude < 1 then Away = Vector3.new(1, 0, 0) end
+    return TargetRoot.Position + Away.Unit * Farm.Out.Distance + Vector3.new(0, Farm.Above or 0, 0)
+end
+
 function Farm.Attack()
     local Name = Farm.FastName()
     Farm.Fast.On, Farm.Fast.Waiting = Name ~= nil, Name == false
     if Name == false then return end
     local Module, Fresh = Farm.AttackModule(Name)
     if not Module then return end
+    if Farm.WasOut then
+        Farm.WasOut = false
+        pcall(Farm.Pin, 0)
+        RunService.Heartbeat:Wait()
+        if Skill.Casting or Skill.Busy then return end
+    end
     if not Name then
         Game.Call(Module.M1)
+        Farm.NextM1 = os.clock() + Farm.AttackWait()
         return
     end
     if Fresh then
@@ -4864,7 +4916,7 @@ function Farm.AttackModule(Weapon)
     local Character, Root = Game.Character()
     local Chop = not TargetRoot and Farm.Plan and Farm.Plan.Chop
     if not (Root and (TargetRoot or Chop)) then return end
-    if TargetRoot and (TargetRoot.Position - Root.Position).Magnitude > (Farm.Reach or 40) then return end
+    if TargetRoot and not Farm.WasOut and (TargetRoot.Position - Root.Position).Magnitude > (Farm.Reach or 40) then return end
     local Name = Weapon or Game.WeaponName()
     local Held = Name and Character:FindFirstChild(Name)
     local Fresh = not (Held and Held:IsA("Tool"))
@@ -8392,7 +8444,7 @@ local Dungeon = {
     Difficulties = { "Easy", "Normal", "Hard" },
     Rooms = { Easy = "The Warden's Domain", Normal = "Thunder Ruins", Hard = "Crustacean Cataclysm" },
     ProfileRows = { "1stDungeon", "2ndDungeon", "3rdDungeon" },
-    BusyHopLeft = 120, RaceCooldown = 60, KiteRadius = 300, KiteHeight = 0, AboveMob = 20, AboveBoss = 35, Orbit = { Radius = 12, Speed = 3 }, SideDistance = 30, KenEngage = 3, BigHit = 0.04, TradeMinDealt = 0.05, FinishMargin = 0.05,
+    BusyHopLeft = 120, RaceCooldown = 60, KiteRadius = 300, KiteHeight = 0, AboveMob = 20, AboveBoss = 35, SpinMob = { Radius = 20, Speed = 4, TiltRate = 0.37, TiltMax = math.rad(75) }, SpinBoss = { Radius = 32, Speed = 3, TiltRate = 0.37, TiltMax = math.rad(75) }, SideDistance = 30, KenEngage = 3, BigHit = 0.04, TradeMinDealt = 0.05, FinishMargin = 0.05,
     DodgeFor = 3, DodgeQuiet = 1.5, FightMin = 3, CriticalHp = 0.2, CriticalResume = 0.35,
 }
 
@@ -8639,9 +8691,10 @@ function Dungeon.Find(From)
     -- fight from straight above (Spectrum-style). Measured 2026-12-06 on Dummy Regen: M1 reaches ~40 (35 = 15k/s,
     -- 42+ = 0) and Skill.InReach stops at 60 -> bosses at 35, not Spectrum's 60 (there the hub dealt ~nothing)
     if Target then
-        Farm.Above = Target:GetAttribute("Boss") ~= nil and Dungeon.AboveBoss or Dungeon.AboveMob
-        Farm.AboveOrbit = Dungeon.Orbit
-        if Farm.Plan then Farm.Plan.Above, Farm.Plan.AboveOrbit = Farm.Above, Farm.AboveOrbit end
+        local IsBoss = Target:GetAttribute("Boss") ~= nil
+        Farm.Above = IsBoss and Dungeon.AboveBoss or Dungeon.AboveMob
+        Farm.Spin = IsBoss and Dungeon.SpinBoss or Dungeon.SpinMob
+        if Farm.Plan then Farm.Plan.Above, Farm.Plan.Spin = Farm.Above, Farm.Spin end
     end
     return Target
 end
