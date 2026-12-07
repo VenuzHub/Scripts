@@ -7414,8 +7414,22 @@ function Items.V3Step(Item, Chain, Style)
         end
         return nil
     end
-    Items.Say(Item, ("Step %d needs to be done by hand"):format(Item.Index))
+    -- by hand (PvP, training, lava, lightning...): say what the game asks (its Progress / Request line) for the web
+    Items.Say(Item, ("Step %d by hand: %s"):format(Item.Index, Items.V3Task(Step, Item.Phase) or "see the V3 master"))
     return nil
+end
+
+-- the step's own task line from QuestChains Dialogue (Progress while doing it, else the last Request line), no rich text
+function Items.V3Task(Step, Phase)
+    local Dialogue = type(Step.Dialogue) == "table" and Step.Dialogue
+    if not Dialogue then return nil end
+    local Lines = Dialogue[Phase == "Request" and "Request" or "Progress"] or Dialogue.Progress or Dialogue.Request
+    if type(Lines) ~= "table" then return nil end
+    local Line = Lines[1] and (Phase == "Request" and Lines[#Lines] or Lines[1])
+    local Text = type(Line) == "table" and Line.Chat or Line
+    if type(Text) ~= "string" then return nil end
+    Text = Text:gsub("<[^>]->", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return Text ~= "" and Text or nil
 end
 for _, Each in ipairs({ { "DarkLeg", "Dark Leg", "DarkLeg" }, { "Electro", "Electro", "Electro" }, { "Cyborg", "Cyborg", "Cyborg" }, { "DragonClaw", "Dragon Claw", "DragonClaw" } }) do
     local Chain, Name, Style = Each[1] .. "V3", Each[2], Each[3]
@@ -16313,9 +16327,10 @@ function Site.Now()
         name = Key == "Chest" and "Opening chest" or (Unit and Unit.Name) or (Farm.Running and "Waiting" or "Nothing on"),
         info = Unit and Unit.Info or nil, page = Unit and Unit.Page or nil,
     }
-    if Key == "Items" then
+    if Key == "Items" or (Key == nil and Items.AnyOn()) then
         local Ok, Item = pcall(Site.ItemNow)
         if Ok and Item then
+            Item.idle = Key == nil or nil
             Out.item, Out.name, Out.info = Item, Item.name, nil
         elseif not Ok then
             warn("[ValkyrieHub] Site item: " .. tostring(Item))
