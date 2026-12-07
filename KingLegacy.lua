@@ -7487,13 +7487,13 @@ function Items.V3Defeat(Item, Chain, Step)
     local Current = Chase and Chase.Player.Parent and Pvp.Info(Chase.Player, Root.Position)
     if Chase and not Current then
         Item.Chase = nil
-    elseif Current and not Current.Alive and Chase.Hit then
+    elseif Current and (not Current.Alive or Current.Health <= 0) and Chase.Hit and Chase.Was then
         if not table.find(Done, Current.Name) then table.insert(Done, Current.Name) end
         Items.DefeatSave()
         Library:Notify("Valkyrie Hub", ("%s V3: defeated %s (%d/%d)"):format(Item.Name, Current.Name, #Done, Need), 5)
         Item.Chase = nil
         return { }
-    elseif Current and (not Current.Alive or not Current.Pvp or Current.InDungeon) then
+    elseif Current and (not Current.Alive or Current.Health <= 0 or not Current.Pvp or Current.InDungeon) then
         Item.Chase = nil
     elseif Current and os.clock() - Chase.Since > (tonumber(Config().BountyGiveUp) or 60) then
         Pvp.Skip[Current.Name] = os.clock() + 900
@@ -7507,7 +7507,7 @@ function Items.V3Defeat(Item, Chain, Step)
             local Stats = Info.Player:FindFirstChild("PlayerStats")
             local Df = Stats and Stats:FindFirstChild("DFName")
             local Skipped = Pvp.Skip[Info.Name] and os.clock() < Pvp.Skip[Info.Name]
-            if Df and Df.Value == Want and not table.find(Done, Info.Name) and not Skipped and Pvp.Eligible(Info, Me, C) then
+            if Df and Df.Value == Want and Info.Health > 0 and not table.find(Done, Info.Name) and not Skipped and Pvp.Eligible(Info, Me, C) then
                 table.insert(List, Info)
             end
         end
@@ -7525,7 +7525,11 @@ function Items.V3Defeat(Item, Chain, Step)
         return { }
     end
     local Info = Pvp.Info(Item.Chase.Player, Root.Position)
-    if Info.Distance < 60 then Item.Chase.Hit = true end
+    -- counts only a kill seen near us: alive with health when we got close, then dead (already-dead pick != kill)
+    if Info.Distance < 60 then
+        Item.Chase.Hit = true
+        if Info.Health > 0 then Item.Chase.Was = true end
+    end
     Items.Say(Item, ("%s - hitting %s [Lv. %d] %d%%"):format(Head, Info.Name, Info.Level, math.floor(Info.Health * 100)))
     return { Target = Info.Character, Weapon = "Melee" }
 end
